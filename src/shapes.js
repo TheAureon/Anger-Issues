@@ -147,28 +147,169 @@ export const EARS = {
 
 export const HAIR_COLORS = [0x2b1d14, 0x5a3a22, 0xe8c27a, 0xc2552a, 0x9a9a9a, 0xf2f2f2, 0x2a8cff, 0xff6fb5, 0x3fd06a, 0x8b5cf6];
 
-const cap = (m) => {
-  const d = mesh(dome(0.128), m);
-  d.scale.y = 0.85;
-  d.position.y = 0.03;
-  return d;
-};
+/* ------------------------------------------------------------------ */
+/* Hair                                                                */
+/*                                                                     */
+/* Two building blocks keep it low-poly but shaped like real cuts:     */
+/*  - hairShell(): a cap that sits off the scalp with volume and stops */
+/*    at a natural hairline (forehead, temples, above the ears, nape), */
+/*  - lock(): a curved strand that tapers to a point, used for spikes, */
+/*    quiffs, fringes, tails, dreads and flowing lengths.              */
+/* Coordinates are for the round head; dress() fits them to others.   */
+/* ------------------------------------------------------------------ */
+
+const HX = 0.108;
+const HY = 0.13;
+const HZ = 0.115;
+const TAU = Math.PI * 2;
+const smooth = (t) => t * t * (3 - 2 * t);
+const lerp = (a, b, t) => a + (b - a) * t;
+
+/** Point on the scalp ellipsoid: theta = around the head (0 = face), phi = down from the crown; lift pushes it out. */
+function scalp(theta, phi, lift = 0) {
+  const k = 1 + lift;
+  return new THREE.Vector3(HX * Math.sin(theta) * Math.sin(phi) * k, HY * Math.cos(phi) * k, HZ * Math.cos(theta) * Math.sin(phi) * k);
+}
+
+/** How far down (polar angle) the hair reaches at each angle around the head. */
+function hairline(theta, o = {}) {
+  let a = Math.abs(Math.atan2(Math.sin(theta), Math.cos(theta)));
+  const front = o.front ?? 1.0;
+  const temple = o.temple ?? 1.2;
+  const side = o.side ?? 1.48;
+  const back = o.back ?? 2.0;
+  if (a < 0.85) return lerp(front, temple, smooth(a / 0.85));
+  if (a < 1.6) return lerp(temple, side, smooth((a - 0.85) / 0.75));
+  return lerp(side, back, smooth((a - 1.6) / (Math.PI - 1.6)));
+}
+
+let noiseSeed = 1;
+const prand = () => ((noiseSeed = (noiseSeed * 16807) % 2147483647) / 2147483647);
+
+/**
+ * Hair cap. line: hairline shape. lift: volume (number or fn(theta, phi, u) with u = 0 crown -> 1 hairline).
+ * from: optional fn(theta) giving where hair starts (for a bald top). arc: [start, end] to leave a gap (e.g. the face).
+ */
+function hairShell({ line = {}, lift = 0.05, from = null, arc = null, seg = 30, rings = 10, noise = 0, tuck = 0.55, seed = 3, point = null }) {
+  noiseSeed = seed;
+  const pos = [];
+  const idx = [];
+  const [t0, t1] = arc || [0, TAU];
+  const cols = seg + 1;
+  for (let j = 0; j <= rings; j++) {
+    for (let i = 0; i < cols; i++) {
+      const theta = t0 + ((t1 - t0) * i) / seg;
+      const end = hairline(theta, line);
+      const start = from ? Math.min(from(theta), end - 0.05) : 0;
+      const u = j / rings;
+      const phi = lerp(start, end, u);
+      let l = typeof lift === 'function' ? lift(theta, phi, u) : lift;
+      if (j === rings) l *= tuck; // tuck the edge into the scalp
+      if (from && j === 0) l *= tuck;
+      const wrapped = !arc && i === seg; // close the seam exactly
+      const n = noise && !wrapped && j > 0 ? (prand() - 0.5) * noise : 0;
+      let p = scalp(theta, phi, Math.max(0.005, l + n));
+      if (point) p = point(theta, phi, u, p, n);
+      pos.push(p.x, p.y, p.z);
+    }
+  }
+  for (let j = 0; j < rings; j++) {
+    for (let i = 0; i < seg; i++) {
+      const a = j * cols + i;
+      const b = a + 1;
+      const c = a + cols;
+      const d = c + 1;
+      idx.push(a, c, b, b, c, d);
+    }
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  // Make sure faces point outward.
+  const p0 = new THREE.Vector3().fromArray(pos, idx[cols * 3 * 2] * 3);
+  const p1 = new THREE.Vector3().fromArray(pos, idx[cols * 3 * 2 + 1] * 3);
+  const p2 = new THREE.Vector3().fromArray(pos, idx[cols * 3 * 2 + 2] * 3);
+  const nrm = p1.clone().sub(p0).cross(p2.clone().sub(p0));
+  if (nrm.dot(p0) < 0) {
+    for (let k = 0; k < idx.length; k += 3) [idx[k + 1], idx[k + 2]] = [idx[k + 2], idx[k + 1]];
+    g.setIndex(idx);
+  }
+  g.computeVertexNormals();
+  return g;
+}
+
+/** A tapered, curved strand along points. flat < 1 makes it a ribbon (in the binormal direction). */
+function lockGeo(points, { r = 0.02, flat = 0.6, sides = 5, taper = 0.95, seg = 8, roll = 0 }) {
+  const curve = new THREE.CatmullRomCurve3(points.map((p) => (Array.isArray(p) ? new THREE.Vector3(...p) : p)));
+  const frames = curve.computeFrenetFrames(seg, false);
+  const pos = [];
+  const idx = [];
+  const P = new THREE.Vector3();
+  for (let s = 0; s <= seg; s++) {
+    const t = s / seg;
+    curve.getPointAt(t, P);
+    const N = frames.normals[s];
+    const B = frames.binormals[s];
+    const rad = Math.max(0.0012, r * (1 - taper * t));
+    for (let k = 0; k < sides; k++) {
+      const a = (k / sides) * TAU + roll;
+      pos.push(
+        P.x + (N.x * Math.cos(a) + B.x * Math.sin(a) * flat) * rad,
+        P.y + (N.y * Math.cos(a) + B.y * Math.sin(a) * flat) * rad,
+        P.z + (N.z * Math.cos(a) + B.z * Math.sin(a) * flat) * rad,
+      );
+    }
+  }
+  for (let s = 0; s < seg; s++) {
+    for (let k = 0; k < sides; k++) {
+      const a = s * sides + k;
+      const b = s * sides + ((k + 1) % sides);
+      idx.push(a, a + sides, b, b, a + sides, b + sides);
+    }
+  }
+  // Cap the root.
+  const c = pos.length / 3;
+  curve.getPointAt(0, P);
+  pos.push(P.x, P.y, P.z);
+  for (let k = 0; k < sides; k++) idx.push(c, (k + 1) % sides, k);
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  g.computeVertexNormals();
+  return g;
+}
+
+const lock = (m, points, opts) => mesh(lockGeo(points, opts), m);
+
+/** A lock that grows out of the scalp at (theta, phi): goes `out` along the surface normal, then follows `path` offsets. */
+function rootedLock(m, theta, phi, path, opts) {
+  const root = scalp(theta, phi, 0.02);
+  const n = scalp(theta, phi, 1).sub(scalp(theta, phi, 0)).normalize();
+  const pts = [root, ...path.map((p) => (typeof p === 'function' ? p(root, n) : root.clone().add(new THREE.Vector3(...p))))];
+  return lock(m, pts, opts);
+}
+
+const tie = (color = 0xd62839) => mat(color, { roughness: 0.5 });
 
 export const HAIR = {
   none: { name: 'Bald', icon: '🥚' },
-  crew: { name: 'Crew cut', icon: '💈', build: (m) => [cap(m)] },
+  crew: {
+    name: 'Crew cut',
+    icon: '💈',
+    // Short and even, a little longer on top, with a clean hairline.
+    build: (m) => [mesh(hairShell({ line: { front: 1.02, temple: 1.18, side: 1.42, back: 1.95 }, lift: (t, p, u) => 0.035 + 0.03 * (1 - u), noise: 0.006 }), m)],
+  },
   mohawk: {
     name: 'Mohawk',
     icon: '🦔',
     build: (m) => {
-      const out = [];
-      for (let i = 0; i < 7; i++) {
-        const a = -0.9 + i * 0.38;
-        const h = 0.09 - Math.abs(a - 0.2) * 0.025;
-        const b = mesh(new THREE.BoxGeometry(0.03, h, 0.045), m);
-        b.position.set(0, Math.cos(a) * 0.12 + h / 2 * Math.cos(a), Math.sin(a) * 0.12 + (h / 2) * Math.sin(a));
-        b.rotation.x = a;
-        out.push(b);
+      // Shaved sides (a thin stubble layer) and a tall crest of flattened blades down the middle.
+      const out = [mesh(hairShell({ line: { front: 1.05, temple: 1.2, side: 1.45, back: 1.95 }, lift: 0.012 }), m)];
+      for (let i = 0; i < 10; i++) {
+        const phi = -0.95 + i * 0.32; // front of the head to the back, over the top
+        const theta = phi < 0 ? 0 : Math.PI;
+        const h = 0.075 + 0.05 * Math.sin(((i + 0.5) / 10) * Math.PI);
+        out.push(rootedLock(m, theta, Math.abs(phi), [(root, n) => root.clone().addScaledVector(n, h * 0.6).add(new THREE.Vector3(0, 0, -0.012)), (root, n) => root.clone().addScaledVector(n, h).add(new THREE.Vector3(0, 0, -0.03))], { r: 0.034, flat: 0.28, sides: 4, seg: 4, taper: 0.97 }));
       }
       return out;
     },
@@ -176,34 +317,43 @@ export const HAIR = {
   afro: {
     name: 'Afro',
     icon: '🌳',
+    // A big round cloud centred a little up and back, blending into the hairline at the face.
     build: (m) => {
-      const out = [];
-      const g = new THREE.IcosahedronGeometry(0.075, 1);
-      for (let i = 0; i < 26; i++) {
-        const y = 1 - (i / 25) * 1.6;
-        const r = Math.sqrt(Math.max(0, 1 - y * y));
-        const a = i * 2.4;
-        const d = new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r);
-        if (d.z > 0.45 && d.y < 0.55) continue; // leave the face clear
-        const b = mesh(g, m);
-        b.position.copy(d.multiplyScalar(0.13)).add(new THREE.Vector3(0, 0.04, -0.01));
-        out.push(b);
-      }
-      return out;
+      const C = new THREE.Vector3(0, 0.05, -0.03);
+      const R = 0.205;
+      return [
+        mesh(
+          hairShell({
+            line: { front: 1.0, temple: 1.28, side: 1.65, back: 2.2 },
+            lift: 0.02,
+            noise: 0.06,
+            seg: 28,
+            rings: 11,
+            point: (t, p, u, onScalp, n) => {
+              const d = new THREE.Vector3(Math.sin(t) * Math.sin(p), Math.cos(p), Math.cos(t) * Math.sin(p));
+              const cloud = C.clone().addScaledVector(d, R * (1 + n * 0.8));
+              // Fade back to the scalp only right at the hairline.
+              const k = 1 - smooth(Math.max(0, (u - 0.8) / 0.2));
+              return onScalp.clone().lerp(cloud, k);
+            },
+          }),
+          m,
+        ),
+      ];
     },
   },
   spiky: {
     name: 'Spiky',
     icon: '⚡',
     build: (m) => {
-      const out = [cap(m)];
-      const dirs = [[0, 1, 0], [0.5, 0.8, 0.2], [-0.5, 0.8, 0.2], [0.4, 0.75, -0.5], [-0.4, 0.75, -0.5], [0, 0.7, -0.7], [0, 0.85, 0.5], [0.7, 0.55, -0.2], [-0.7, 0.55, -0.2]];
-      for (const v of dirs) {
-        const d = new THREE.Vector3(...v).normalize();
-        const c = mesh(new THREE.ConeGeometry(0.03, 0.1, 5), m);
-        c.position.copy(d.clone().multiplyScalar(0.13));
-        c.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d);
-        out.push(c);
+      const out = [mesh(hairShell({ lift: 0.035, noise: 0.004 }), m)];
+      noiseSeed = 11;
+      for (let i = 0; i < 16; i++) {
+        const theta = (i / 16) * TAU * 1.618;
+        const phi = 0.15 + (i % 4) * 0.25 + prand() * 0.1;
+        if (phi > hairline(theta) - 0.2) continue;
+        const len = 0.06 + prand() * 0.04;
+        out.push(rootedLock(m, theta, phi, [(r, n) => r.clone().addScaledVector(n, len * 0.55).add(new THREE.Vector3(0, 0.012, -0.012)), (r, n) => r.clone().addScaledVector(n, len).add(new THREE.Vector3(0, 0.02, -0.025))], { r: 0.026, flat: 0.55, sides: 4, seg: 4 }));
       }
       return out;
     },
@@ -211,83 +361,134 @@ export const HAIR = {
   ponytail: {
     name: 'Ponytail',
     icon: '🎀',
-    build: (m) => [cap(m), at(mesh(new THREE.CapsuleGeometry(0.035, 0.17, 3, 8), m), 0, -0.04, -0.16, 0.45), at(mesh(new THREE.TorusGeometry(0.03, 0.01, 4, 10), mat(0xd62839)), 0, 0.05, -0.12, 1.2)],
+    build: (m) => [
+      // Pulled back sleek, gathered at the back, tail swinging down.
+      mesh(hairShell({ line: { front: 1.0, temple: 1.22, side: 1.5, back: 1.85 }, lift: (t, p, u) => 0.03 + 0.02 * Math.max(0, -Math.cos(t)) * u, noise: 0.003 }), m),
+      lock(m, [[0, 0.04, -0.132], [0, 0.0, -0.17], [0, -0.07, -0.19], [0, -0.16, -0.175], [0, -0.25, -0.145]], { r: 0.042, flat: 0.75, sides: 6, taper: 0.8, seg: 10 }),
+      at(mesh(new THREE.TorusGeometry(0.03, 0.01, 5, 12), tie()), 0, 0.035, -0.135, 0.3),
+    ],
   },
   bowl: {
     name: 'Bowl cut',
     icon: '🥣',
-    build: (m) => {
-      const d = mesh(dome(0.134), m);
-      d.scale.y = 0.95;
-      d.position.y = 0.035;
-      return [d, at(mesh(new THREE.BoxGeometry(0.2, 0.035, 0.03), m), 0, 0.055, 0.105)];
-    },
+    // A rounded helmet with a straight fringe at the brow and a level hem all the way round.
+    build: (m) => [mesh(hairShell({ line: { front: 1.04, temple: 1.14, side: 1.3, back: 1.36 }, lift: (t, p, u) => 0.08 + 0.05 * u, tuck: 0.97, noise: 0.003, rings: 12 }), m)],
   },
   long: {
     name: 'Long',
     icon: '💇',
-    build: (m) => [cap(m), at(mesh(new THREE.BoxGeometry(0.22, 0.28, 0.04), m), 0, -0.08, -0.1), at(mesh(new THREE.BoxGeometry(0.03, 0.2, 0.13), m), 0.112, -0.04, -0.03), at(mesh(new THREE.BoxGeometry(0.03, 0.2, 0.13), m), -0.112, -0.04, -0.03)],
+    build: (m) => {
+      const out = [mesh(hairShell({ line: { front: 1.0, temple: 1.22, side: 1.55, back: 2.0 }, lift: 0.045, noise: 0.004 }), m)];
+      // Curtain down the back.
+      for (let i = 0; i < 9; i++) {
+        const theta = Math.PI * (0.62 + (i / 8) * 0.76);
+        const s = scalp(theta, hairline(theta, { side: 1.55 }) - 0.1, 0.05);
+        const out2 = s.clone().multiplyScalar(1.25);
+        out.push(lock(m, [s, [out2.x, s.y - 0.08, out2.z], [out2.x * 1.05, s.y - 0.2, out2.z], [out2.x, s.y - 0.32, out2.z * 0.95]], { r: 0.036, flat: 0.45, sides: 5, taper: 0.6, seg: 7 }));
+      }
+      // Locks framing the face, falling in front of the shoulders.
+      for (const sg of [-1, 1]) {
+        for (const k of [0, 1]) {
+          const x = sg * (0.1 + k * 0.02);
+          out.push(lock(m, [[x * 0.95, 0.07, 0.06 - k * 0.03], [x * 1.12, -0.03, 0.05 - k * 0.03], [x * 1.18, -0.15, 0.04 - k * 0.03], [x * 1.15, -0.27, 0.05]], { r: 0.03, flat: 0.5, sides: 5, taper: 0.7, seg: 7 }));
+        }
+      }
+      return out;
+    },
   },
   pigtails: {
     name: 'Pigtails',
     icon: '👧',
     build: (m) => {
-      const out = [cap(m)];
+      const out = [mesh(hairShell({ line: { front: 0.98, temple: 1.2, side: 1.5, back: 1.95 }, lift: 0.035, noise: 0.003 }), m)];
       for (const s of [-1, 1]) {
-        out.push(at(mesh(new THREE.CapsuleGeometry(0.03, 0.12, 3, 8), m), s * 0.14, -0.04, -0.04, 0, 0, s * 0.35));
-        out.push(at(mesh(new THREE.TorusGeometry(0.026, 0.009, 4, 10), mat(0xff6fb5)), s * 0.122, 0.035, -0.04, 0, 0, Math.PI / 2 + s * 0.35));
+        out.push(lock(m, [[s * 0.11, 0.07, -0.03], [s * 0.17, 0.05, -0.04], [s * 0.2, -0.04, -0.03], [s * 0.19, -0.14, -0.01], [s * 0.16, -0.22, 0.01]], { r: 0.04, flat: 0.75, sides: 6, taper: 0.85, seg: 9 }));
+        out.push(at(mesh(new THREE.TorusGeometry(0.026, 0.009, 4, 12), tie(0xff6fb5)), s * 0.125, 0.07, -0.032, 0, 0, Math.PI / 2 + s * 0.4));
       }
       return out;
     },
   },
-  bun: { name: 'Bun', icon: '🍙', build: (m) => [cap(m), at(mesh(new THREE.IcosahedronGeometry(0.055, 1), m), 0, 0.12, -0.08)] },
+  bun: {
+    name: 'Bun',
+    icon: '🍙',
+    build: (m) => {
+      const bun = mesh(hairShell({ line: { front: 2.2, temple: 2.2, side: 2.2, back: 2.2 }, lift: 0, seg: 12, rings: 6, noise: 0 }), m);
+      bun.scale.setScalar(0.42);
+      bun.position.set(0, 0.11, -0.085);
+      bun.rotation.x = -0.6;
+      return [
+        mesh(hairShell({ line: { front: 1.0, temple: 1.2, side: 1.48, back: 1.9 }, lift: 0.03, noise: 0.003 }), m),
+        bun,
+        // A few wraps around the bun.
+        at(mesh(new THREE.TorusGeometry(0.045, 0.009, 4, 14), m), 0, 0.1, -0.08, -0.6 + Math.PI / 2),
+      ];
+    },
+  },
   professor: {
     name: 'Professor',
     icon: '🧑‍🏫',
-    build: (m) => {
-      const out = [];
-      const g = new THREE.IcosahedronGeometry(0.05, 1);
-      for (const [x, y, z] of [[0.1, 0.02, -0.02], [-0.1, 0.02, -0.02], [0.07, 0.02, -0.08], [-0.07, 0.02, -0.08], [0, 0.0, -0.11]]) {
-        const b = mesh(g, m);
-        b.position.set(x, y, z);
-        b.scale.set(0.7, 1, 1);
-        out.push(b);
-      }
-      return out;
-    },
+    // Bald on top, a fluffy horseshoe round the sides and back.
+    build: (m) => [mesh(hairShell({ line: { side: 1.62, back: 2.05 }, from: () => 1.12, arc: [0.95, TAU - 0.95], lift: (t, p, u) => 0.05 + 0.04 * Math.sin(u * Math.PI), noise: 0.03, rings: 5, seg: 22 }), m)],
   },
   pompadour: {
     name: 'Pompadour',
     icon: '🕺',
     build: (m) => {
-      const quiff = mesh(new THREE.IcosahedronGeometry(0.07, 1), m);
-      quiff.scale.set(1.45, 0.85, 1.2);
-      return [cap(m), at(quiff, 0, 0.128, 0.055, -0.3)];
+      // Short sides, and a big solid quiff that rises at the front and rolls back over the top.
+      const out = [
+        mesh(
+          hairShell({
+            line: { front: 1.0, temple: 1.18, side: 1.42, back: 1.95 },
+            lift: (t, p, u) => 0.03 + 0.62 * Math.max(0, Math.cos(t)) ** 1.5 * Math.exp(-(((p - 0.62) / 0.5) ** 2)),
+            noise: 0.004,
+            rings: 12,
+          }),
+          m,
+        ),
+      ];
+      // Soft combed ridges laid into the quiff surface, not sticking out of it.
+      for (const x of [-0.03, 0, 0.03]) {
+        out.push(lock(m, [[x, 0.15, 0.115], [x, 0.19, 0.075], [x * 0.9, 0.185, 0.0], [x * 0.8, 0.155, -0.06]], { r: 0.022, flat: 0.3, sides: 5, taper: 0.6, seg: 8 }));
+      }
+      return out;
     },
   },
   slick: {
     name: 'Slicked back',
     icon: '🕴️',
     build: (m) => {
-      const d = mesh(dome(0.131), m);
-      d.scale.set(1, 0.78, 1.12);
-      d.position.set(0, 0.035, -0.012);
-      return [d, at(mesh(new THREE.BoxGeometry(0.16, 0.05, 0.04), m), 0, 0.02, -0.12, 0.3)];
+      const out = [mesh(hairShell({ line: { front: 1.0, temple: 1.22, side: 1.45, back: 1.95 }, lift: (t, p, u) => 0.03 + 0.025 * Math.max(0, Math.cos(t)) * (1 - u) }), m)];
+      // Comb grooves running from the hairline to the back.
+      for (let i = 0; i < 7; i++) {
+        const t = (i - 3) * 0.16;
+        const pts = [];
+        for (let k = 0; k <= 5; k++) {
+          const phi = 0.95 - k * 0.42; // over the crown and down the back
+          pts.push(phi >= 0 ? scalp(t, phi, 0.06) : scalp(Math.PI - t, -phi, 0.06));
+        }
+        out.push(lock(m, pts, { r: 0.011, flat: 0.45, sides: 4, taper: 0.4, seg: 10 }));
+      }
+      return out;
     },
   },
   curly: {
     name: 'Curly',
     icon: '🌀',
     build: (m) => {
-      const out = [];
-      const g = new THREE.IcosahedronGeometry(0.036, 0);
-      for (let i = 0; i < 34; i++) {
-        const y = 1 - (i / 33) * 1.25;
-        const r = Math.sqrt(Math.max(0, 1 - y * y));
-        const a = i * 2.4;
-        const d = new THREE.Vector3(Math.cos(a) * r, y, Math.sin(a) * r);
-        if (d.z > 0.4 && d.y < 0.5) continue;
-        out.push(at(mesh(g, m), d.x * 0.125, d.y * 0.125 + 0.025, d.z * 0.125));
+      const out = [mesh(hairShell({ line: { front: 1.0, temple: 1.2, side: 1.5, back: 1.95 }, lift: 0.07, noise: 0.025 }), m)];
+      noiseSeed = 5;
+      const ring = new THREE.TorusGeometry(0.019, 0.008, 4, 7);
+      for (let i = 0; i < 46; i++) {
+        const theta = i * 2.4;
+        const phi = Math.acos(1 - (i / 46) * 1.4);
+        if (phi > hairline(theta) - 0.05) continue;
+        const p = scalp(theta, phi, 0.1 + prand() * 0.03);
+        const c = mesh(ring, m);
+        c.position.copy(p);
+        c.lookAt(p.clone().multiplyScalar(2));
+        c.rotateX(prand() * 1.2);
+        c.rotateY(prand() * 1.2);
+        out.push(c);
       }
       return out;
     },
@@ -296,16 +497,15 @@ export const HAIR = {
     name: 'Dreadlocks',
     icon: '🦁',
     build: (m) => {
-      const out = [cap(m)];
-      const g = new THREE.CapsuleGeometry(0.016, 0.17, 2, 6);
-      for (let i = 0; i < 13; i++) {
-        const a = (0.3 + (i / 12) * 1.4) * Math.PI; // around the sides and back, not the face
-        const x = Math.sin(a) * 0.12;
-        const z = Math.cos(a) * 0.12;
-        const lock = mesh(g, m);
-        lock.position.set(x * 1.05, -0.06, z * 1.05);
-        lock.rotation.set(-z * 1.2, 0, x * 1.2);
-        out.push(lock);
+      const out = [mesh(hairShell({ lift: 0.035, noise: 0.006 }), m)];
+      noiseSeed = 9;
+      for (let i = 0; i < 17; i++) {
+        const theta = 0.6 + (i / 16) * (TAU - 1.2);
+        const phi = hairline(theta) - 0.25 - (i % 2) * 0.25;
+        const root = scalp(theta, phi, 0.05);
+        const outward = root.clone().setY(0).normalize();
+        const len = 0.24 + prand() * 0.08;
+        out.push(lock(m, [root, root.clone().addScaledVector(outward, 0.03).add(new THREE.Vector3(0, -0.04, 0)), root.clone().addScaledVector(outward, 0.05).add(new THREE.Vector3((prand() - 0.5) * 0.03, -len * 0.6, 0)), root.clone().addScaledVector(outward, 0.05).add(new THREE.Vector3((prand() - 0.5) * 0.04, -len, 0))], { r: 0.017, flat: 1, sides: 5, taper: 0.25, seg: 7 }));
       }
       return out;
     },
@@ -314,11 +514,21 @@ export const HAIR = {
     name: 'Braids',
     icon: '🪢',
     build: (m) => {
-      const out = [cap(m)];
+      const out = [mesh(hairShell({ line: { front: 0.98, temple: 1.2, side: 1.5, back: 1.9 }, lift: 0.03, noise: 0.003 }), m)];
+      // Centre parting.
+      out.push(lock(m, [scalp(0, 0.95, 0.04), scalp(0, 0.45, 0.045), scalp(0, 0.02, 0.045), scalp(Math.PI, 0.45, 0.045)], { r: 0.004, flat: 1, sides: 3, taper: 0, seg: 6 }));
+      out[out.length - 1].material = mat(0x000000, { opacity: 0.25 });
       const g = new THREE.IcosahedronGeometry(0.024, 0);
       for (const s of [-1, 1]) {
-        for (let i = 0; i < 7; i++) out.push(at(mesh(g, m), s * (0.105 + i * 0.004), -0.02 - i * 0.036, 0.02 + i * 0.006));
-        out.push(at(mesh(new THREE.TorusGeometry(0.018, 0.007, 4, 8), mat(0xffd23f)), s * 0.13, -0.27, 0.06, Math.PI / 2));
+        for (let i = 0; i < 9; i++) {
+          const b = mesh(g, m);
+          b.position.set(s * (0.11 + i * 0.006), 0.0 - i * 0.032, 0.0 + i * 0.012);
+          b.scale.set(1.05, 1.25, 0.8);
+          b.rotation.z = s * (i % 2 ? 0.55 : -0.55);
+          out.push(b);
+        }
+        out.push(at(mesh(new THREE.TorusGeometry(0.017, 0.007, 4, 10), tie(0xffd23f)), s * 0.165, -0.3, 0.11, Math.PI / 2));
+        out.push(lock(m, [[s * 0.165, -0.305, 0.112], [s * 0.168, -0.34, 0.115], [s * 0.17, -0.37, 0.118]], { r: 0.018, flat: 0.8, sides: 5, taper: 0.9, seg: 3 }));
       }
       return out;
     },
@@ -326,24 +536,46 @@ export const HAIR = {
   emo: {
     name: 'Emo fringe',
     icon: '🖤',
-    // Swept across one eye, turned to follow the curve of the face.
-    build: (m) => [cap(m), at(mesh(new THREE.BoxGeometry(0.075, 0.12, 0.02), m), -0.038, 0.04, 0.106, -0.15, -0.4, -0.5)],
+    build: (m) => {
+      const out = [mesh(hairShell({ line: { front: 1.0, temple: 1.2, side: 1.5, back: 2.0 }, lift: 0.045, noise: 0.006 }), m)];
+      // Long side-swept fringe over one eye.
+      for (let i = 0; i < 4; i++) {
+        const o = i * 0.012;
+        out.push(lock(m, [[0.05 - o, 0.115, 0.06], [0.0 - o, 0.1, 0.11], [-0.04 - o, 0.06, 0.125], [-0.065 - o, 0.01, 0.12], [-0.08 - o * 0.5, -0.03, 0.105]], { r: 0.022, flat: 0.35, sides: 4, taper: 0.85, seg: 8 }));
+      }
+      // Choppy layers at the back.
+      for (let i = 0; i < 5; i++) out.push(rootedLock(m, Math.PI * (0.7 + i * 0.15), 1.7, [[0, -0.05, 0], [0, -0.1, 0]], { r: 0.024, flat: 0.4, sides: 4, seg: 4 }));
+      return out;
+    },
   },
   topknot: {
     name: 'Top knot',
     icon: '🥷',
     build: (m) => {
-      const c = cap(m);
-      c.scale.y = 0.7;
-      return [c, at(mesh(new THREE.IcosahedronGeometry(0.038, 1), m), 0, 0.142, -0.015), at(mesh(new THREE.TorusGeometry(0.026, 0.008, 4, 10), mat(0xd62839)), 0, 0.118, -0.012, Math.PI / 2)];
+      const bun = mesh(hairShell({ line: { front: 2.2, temple: 2.2, side: 2.2, back: 2.2 }, lift: 0, seg: 12, rings: 6 }), m);
+      bun.scale.setScalar(0.33);
+      bun.position.set(0, 0.165, -0.025);
+      return [
+        mesh(hairShell({ line: { front: 1.05, temple: 1.2, side: 1.42, back: 1.95 }, lift: 0.01 }), m), // shaved sides
+        mesh(hairShell({ line: { front: 0.75, temple: 0.72, side: 0.7, back: 0.8 }, lift: 0.05, noise: 0.004 }), m), // longer hair on top, pulled up
+        bun,
+        at(mesh(new THREE.TorusGeometry(0.028, 0.008, 4, 12), tie()), 0, 0.142, -0.022, Math.PI / 2),
+      ];
     },
   },
   mullet: {
     name: 'Mullet',
     icon: '🎸',
     build: (m) => {
-      const out = [cap(m), at(mesh(new THREE.BoxGeometry(0.19, 0.17, 0.045), m), 0, -0.07, -0.1, 0.12)];
-      for (const s of [-1, 0, 1]) out.push(at(mesh(new THREE.ConeGeometry(0.025, 0.07, 4), m), s * 0.06, -0.17, -0.09, Math.PI - 0.3));
+      // Business in the front: short top and sides...
+      const out = [mesh(hairShell({ line: { front: 1.02, temple: 1.18, side: 1.4, back: 1.9 }, lift: (t, p, u) => 0.04 + 0.02 * (1 - u), noise: 0.005 }), m)];
+      // ...party in the back: long locks to the neck, flicking out.
+      for (let i = 0; i < 9; i++) {
+        const theta = Math.PI * (0.68 + (i / 8) * 0.64);
+        const root = scalp(theta, 1.75, 0.05);
+        const o = root.clone().setY(0).normalize();
+        out.push(lock(m, [root, root.clone().addScaledVector(o, 0.01).add(new THREE.Vector3(0, -0.07, 0)), root.clone().addScaledVector(o, 0.02).add(new THREE.Vector3(0, -0.15, 0)), root.clone().addScaledVector(o, 0.06).add(new THREE.Vector3(0, -0.19, 0))], { r: 0.03, flat: 0.45, sides: 5, taper: 0.85, seg: 7 }));
+      }
       return out;
     },
   },
@@ -351,48 +583,37 @@ export const HAIR = {
     name: 'Anime spikes',
     icon: '🌟',
     build: (m) => {
-      const out = [cap(m)];
-      const dirs = [[0, 1, 0.3], [0.6, 0.8, 0.1], [-0.6, 0.8, 0.1], [0.4, 0.6, -0.7], [-0.4, 0.6, -0.7], [0, 0.5, -1], [0.9, 0.3, -0.3], [-0.9, 0.3, -0.3], [0.2, 0.75, 0.6], [-0.25, 0.7, 0.6]];
-      for (const v of dirs) {
-        const d = new THREE.Vector3(...v).normalize();
-        const c = mesh(new THREE.ConeGeometry(0.045, 0.17, 5), m);
-        c.position.copy(d.clone().multiplyScalar(0.14));
-        c.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), d);
-        out.push(c);
-      }
+      const out = [mesh(hairShell({ lift: 0.06 }), m)];
+      const spikes = [[0, 0.1, [0, 0.09, -0.04]], [0.7, 0.45, [0.07, 0.07, -0.04]], [-0.7, 0.45, [-0.07, 0.07, -0.04]], [2.3, 0.8, [0.08, 0.04, -0.09]], [-2.3, 0.8, [-0.08, 0.04, -0.09]], [Math.PI, 0.9, [0, 0.03, -0.13]], [1.5, 1.0, [0.12, 0.0, -0.03]], [-1.5, 1.0, [-0.12, 0.0, -0.03]], [2.8, 1.35, [0.04, -0.04, -0.12]], [-2.8, 1.35, [-0.04, -0.04, -0.12]]];
+      for (const [t, p, d] of spikes) out.push(rootedLock(m, t, p, [[d[0] * 0.5, d[1] * 0.6, d[2] * 0.5], d], { r: 0.05, flat: 0.45, sides: 4, seg: 5, taper: 0.97 }));
+      // Bangs hanging over the forehead.
+      for (const x of [-0.05, 0, 0.05]) out.push(lock(m, [[x, 0.13, 0.08], [x * 1.1, 0.1, 0.125], [x * 1.25, 0.055, 0.13]], { r: 0.03, flat: 0.4, sides: 4, seg: 5 }));
       return out;
     },
   },
   bob: {
     name: 'Bob',
     icon: '💁',
-    build: (m) => {
-      const d = mesh(dome(0.135), m);
-      d.position.y = 0.03;
-      return [
-        d,
-        at(mesh(new THREE.BoxGeometry(0.035, 0.16, 0.17), m), 0.113, -0.025, -0.015),
-        at(mesh(new THREE.BoxGeometry(0.035, 0.16, 0.17), m), -0.113, -0.025, -0.015),
-        at(mesh(new THREE.BoxGeometry(0.22, 0.16, 0.04), m), 0, -0.025, -0.11),
-        at(mesh(new THREE.BoxGeometry(0.19, 0.035, 0.03), m), 0, 0.065, 0.105),
-      ];
-    },
+    // Blunt fringe, jaw-length sides that curve in at the ends.
+    build: (m) => [mesh(hairShell({ line: { front: 1.02, temple: 1.5, side: 1.9, back: 1.95 }, lift: (t, p, u) => 0.05 + 0.1 * Math.sin(u * Math.PI * 0.85) * (Math.abs(Math.atan2(Math.sin(t), Math.cos(t))) > 0.7 ? 1 : 0.15), tuck: 0.6, noise: 0.003 }), m)],
   },
   combover: {
     name: 'Comb-over',
     icon: '🧓',
     build: (m) => {
-      const out = [];
-      // Thin strands arched over the scalp, combed across from one side.
-      for (let i = 0; i < 5; i++) {
-        const z = -0.06 + i * 0.03;
-        const r = Math.sqrt(Math.max(0.006, 0.131 * 0.131 - z * z));
-        out.push(at(mesh(new THREE.TorusGeometry(r, 0.006, 4, 14, Math.PI * 0.8), m), 0, 0.005, z, 0, 0, Math.PI * 0.12));
-      }
-      for (const s of [-1, 1]) {
-        const t = mesh(new THREE.IcosahedronGeometry(0.045, 1), m);
-        t.scale.set(0.6, 1, 1);
-        out.push(at(t, s * 0.1, 0.02, -0.03));
+      const out = [mesh(hairShell({ line: { side: 1.58, back: 2.0 }, from: () => 1.15, arc: [0.9, TAU - 0.9], lift: 0.035, rings: 4, seg: 20 }), m)];
+      // A few long strands combed over from one side.
+      for (let i = 0; i < 9; i++) {
+        const t0 = 0.42 + i * 0.05;
+        const pts = [];
+        for (let k = 0; k <= 6; k++) {
+          const th = -Math.PI / 2 + (k / 6) * Math.PI; // from one side over the top to the other
+          const z = (t0 - 0.62) * 0.4;
+          // Follow the scalp: shrink the arc for strands off the centre line.
+          const fit = Math.sqrt(Math.max(0.2, 1 - (z / HZ) ** 2)) * 1.025;
+          pts.push(new THREE.Vector3(HX * Math.sin(th) * fit, HY * Math.cos(th) * fit, z));
+        }
+        out.push(lock(m, pts, { r: 0.011, flat: 0.22, sides: 4, taper: 0.4, seg: 12 }));
       }
       return out;
     },
@@ -400,7 +621,25 @@ export const HAIR = {
   flattop: {
     name: 'Flat top',
     icon: '🟫',
-    build: (m) => [cap(m), at(mesh(new THREE.BoxGeometry(0.2, 0.08, 0.2), m), 0, 0.15, -0.005)],
+    build: (m) => {
+      // Tight sides, then a tall block with a dead-flat top.
+      const top = 0.205;
+      return [
+        mesh(
+          hairShell({
+            line: { front: 1.02, temple: 1.18, side: 1.42, back: 1.95 },
+            lift: (t, p) => {
+              const y = HY * Math.cos(p);
+              const want = y > 0.06 ? Math.min(top, 0.06 + (y - 0.06) * 3) : y;
+              return Math.max(0.02, want / Math.max(0.01, y) - 1 + 0.02);
+            },
+            seg: 32,
+            rings: 12,
+          }),
+          m,
+        ),
+      ];
+    },
   },
 };
 
