@@ -89,10 +89,30 @@ export class Sfx {
     this.tone({ freq: 380 + Math.random() * 120, to: 200, dur: 0.07, type: 'triangle', gain: 0.35 });
     this.noise({ dur: 0.05, freq: 2500, type: 'bandpass', q: 2, gain: 0.25 });
   }
-  crack() {
+  /** pitch > 1 climbs with the combo, so a chain of snaps rises like a scale. */
+  crack(pitch = 1) {
     if (!this.ok('crack', 0.03)) return;
-    this.noise({ dur: 0.12, freq: 3000, to: 600, type: 'bandpass', q: 1.5, gain: 0.7 });
-    this.tone({ freq: 700 + Math.random() * 300, to: 150, dur: 0.08, type: 'square', gain: 0.12 });
+    this.noise({ dur: 0.12, freq: 3000 * pitch, to: 600 * pitch, type: 'bandpass', q: 1.5, gain: 0.7, rate: pitch });
+    this.tone({ freq: (700 + Math.random() * 300) * pitch, to: 150 * pitch, dur: 0.08, type: 'square', gain: 0.12 });
+  }
+  /** Sub-bass thump layered under big hits: felt more than heard. */
+  impact(i = 0.6) {
+    if (!this.ok('impact', 0.07)) return;
+    this.tone({ freq: 95 + i * 30, to: 32, dur: 0.22 + i * 0.12, gain: 0.35 + i * 0.4 });
+    this.noise({ dur: 0.06, freq: 1800, to: 300, gain: 0.25 * i });
+  }
+  /** Rising blip when the combo multiplier goes up (higher for each tier). */
+  comboUp(mult = 2) {
+    if (!this.ok('comboUp', 0.1)) return;
+    const base = 440 * Math.pow(2, (mult - 2) * 4 / 12);
+    this.tone({ freq: base, to: base * 2, dur: 0.12, type: 'square', gain: 0.1 });
+    this.tone({ freq: base * 1.5, to: base * 3, dur: 0.16, type: 'triangle', gain: 0.12, attack: 0.03 });
+  }
+  /** Low "womp" when a big combo is banked. */
+  comboEnd(size = 1) {
+    if (!this.ok('comboEnd', 0.3)) return;
+    this.tone({ freq: 660, to: 990, dur: 0.18, type: 'triangle', gain: 0.18 });
+    this.tone({ freq: 990, to: 1320, dur: 0.25 + size * 0.1, type: 'triangle', gain: 0.14, attack: 0.08 });
   }
   slice() {
     if (!this.ok('slice', 0.05)) return;

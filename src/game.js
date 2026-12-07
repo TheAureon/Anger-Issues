@@ -84,6 +84,8 @@ export class Game {
     this.timers = [];
     this.time = 0;
     this.timeScale = 1;
+    this.hitStopT = 0;
+    this.hitStopCool = 0;
     this.acc = 0;
     this.physics.removeHooks.push((e) => this.joints.removeForEntity(e));
 
@@ -471,6 +473,17 @@ export class Game {
     t.copy(nextT);
   }
 
+  /**
+   * Hit-stop: freeze the world for a few frames so a big hit lands with weight.
+   * Back-to-back requests (chainsaw, shotgun) get much shorter, so it never feels laggy.
+   */
+  hitstop(sec) {
+    if (this.title?.active || !(sec > 0)) return;
+    if (this.hitStopCool > 0) sec *= 0.3;
+    this.hitStopT = Math.max(this.hitStopT, Math.min(sec, 0.12));
+    this.hitStopCool = 0.3;
+  }
+
   toggleSlowmo() {
     this.timeScale = this.timeScale < 1 ? 1 : 0.3;
     this.ui?.update();
@@ -555,7 +568,13 @@ export class Game {
 
   frame(dtReal) {
     const dt = Math.min(dtReal, 0.1);
-    this.acc += dt * this.timeScale;
+    let scale = this.timeScale;
+    if (this.hitStopT > 0) {
+      this.hitStopT -= dt;
+      scale *= 0.03;
+    }
+    this.hitStopCool = Math.max(0, this.hitStopCool - dt);
+    this.acc += dt * scale;
     let n = 0;
     while (this.acc >= STEP && n < 4) {
       this.fixedStep(STEP);
@@ -564,7 +583,7 @@ export class Game {
     }
     if (n === 4) this.acc = 0;
     this.physics.sync();
-    const vdt = dt * this.timeScale;
+    const vdt = dt * scale;
     for (const t of this.tools) t.always?.(vdt);
     this.tool.update?.(vdt);
     if (this.activeTool && this.activeTool !== this.tool) this.activeTool.update?.(vdt);
@@ -582,6 +601,7 @@ export class Game {
       this.moveCamera(dt);
       this.controls.update();
     }
+    this.fx.updateCamera(dt);
     this.fx.applyShake(this.camera);
     this.renderer.render(this.scene, this.camera);
     this.fx.removeShake(this.camera);

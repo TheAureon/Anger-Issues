@@ -103,6 +103,9 @@ class ParticleSystem {
 }
 
 const rnd = (a = 1) => (Math.random() - 0.5) * 2 * a;
+const RING_GEO = new THREE.RingGeometry(0.82, 1, 40);
+RING_GEO.userData.shared = true;
+const REDUCED_MOTION = typeof matchMedia === 'function' && matchMedia('(prefers-reduced-motion: reduce)').matches;
 
 export class Fx {
   constructor(game) {
@@ -141,6 +144,11 @@ export class Fx {
     this.lightT = 0;
     this.shakeAmt = 0;
     this.shakeOffset = new THREE.Vector3();
+    // Camera "punch": a quick zoom-in kick (degrees of FOV) that springs back.
+    this.punchAmt = 0;
+    this.savedFov = 0;
+    this.savedQuat = new THREE.Quaternion();
+    this.motionScale = REDUCED_MOTION ? 0.35 : 1;
     this.transients = [];
     this.trails = [];
     this.drawers = new Set();
@@ -218,10 +226,53 @@ export class Fx {
     this.burst(p, { count: Math.round(20 + r * 10), colors: [0xffc34d, 0xff6a2b, 0xffffff], speed: r * 5, size: 0.03, life: 0.7, glow: true });
     this.burst(p, { count: Math.round(r * 8), colors: [0x3a3a3a, 0x555555], speed: r * 3.5, size: 0.04, life: 1.6 });
     this.shake(Math.min(0.35, radius * 0.08));
+    this.ring(p, { size: radius * 1.6, dur: 0.45, color: 0xffd27a });
+    this.punch(Math.min(9, 2 + radius * 1.5));
+    this.game.hitstop?.(Math.min(0.11, 0.03 + radius * 0.02));
+    this.game.ui?.screenFlash?.('boom', Math.min(1, 0.35 + radius * 0.12));
   }
 
   shake(a) {
-    this.shakeAmt = Math.max(this.shakeAmt, a);
+    this.shakeAmt = Math.max(this.shakeAmt, a * this.motionScale);
+  }
+
+  /** Quick zoom-in kick of the camera, in degrees of FOV. */
+  punch(deg) {
+    this.punchAmt = Math.max(this.punchAmt, deg * this.motionScale);
+  }
+
+  /** Expanding shockwave ring that faces the camera. */
+  ring(p, { size = 0.6, dur = 0.3, color = 0xffffff, opacity = 0.85 } = {}) {
+    const mat = new THREE.MeshBasicMaterial({
+      color,
+      transparent: true,
+      opacity,
+      blending: THREE.AdditiveBlending,
+      depthWrite: false,
+      side: THREE.DoubleSide,
+    });
+    const m = new THREE.Mesh(RING_GEO, mat);
+    m.position.copy(p);
+    m.quaternion.copy(this.game.camera.quaternion);
+    this.transient(m, dur, (k) => {
+      const e = 1 - (1 - k) * (1 - k) * (1 - k); // ease-out cubic
+      m.scale.setScalar(size * (0.15 + e));
+      mat.opacity = opacity * (1 - k);
+      if (k >= 1) mat.dispose();
+    });
+  }
+
+  /**
+   * One call for a satisfying hit: sparks, a shockwave ring, shake, camera punch and hit-stop,
+   * all scaled by power (0..1, a joint snapping is about 0.6).
+   */
+  impact(p, power = 0.5, { color = 0xffffff, sparks = 0xffe08a } = {}) {
+    const k = Math.max(0, Math.min(1, power));
+    this.sparks(p, { count: Math.round(4 + k * 14), color: sparks, speed: 2 + k * 3 });
+    this.ring(p, { size: 0.25 + k * 0.55, dur: 0.18 + k * 0.14, color });
+    this.shake(0.02 + k * 0.1);
+    this.punch(0.6 + k * 3.5);
+    if (k >= 0.35) this.game.hitstop?.(0.025 + k * 0.075);
   }
 
   /** Temporary scene object animated by fn(t01, dt, obj); removed after dur seconds. */
@@ -288,15 +339,38 @@ export class Fx {
     this.draw2d(dt);
   }
 
+  /** Called with real (unscaled) frame time, so the camera keeps reacting during hit-stop. */
+  updateCamera(dtReal) {
+    this.punchAmt *= Math.exp(-dtReal * 9);
+  }
+
   applyShake(camera) {
-    if (this.shakeAmt < 0.002) return;
-    this.shakeOffset.set(rnd(this.shakeAmt), rnd(this.shakeAmt), rnd(this.shakeAmt));
-    camera.position.add(this.shakeOffset);
+    this.shook = this.shakeAmt >= 0.002;
+    this.punched = this.punchAmt >= 0.05;
+    if (this.shook) {
+      this.shakeOffset.set(rnd(this.shakeAmt), rnd(this.shakeAmt), rnd(this.shakeAmt));
+      camera.position.add(this.shakeOffset);
+      // A little roll sells the hit far more than position alone.
+      this.savedQuat.copy(camera.quaternion);
+      camera.rotateZ(rnd(this.shakeAmt * 0.12));
+    }
+    if (this.punched) {
+      this.savedFov = camera.fov;
+      camera.fov = Math.max(20, camera.fov - this.punchAmt);
+      camera.updateProjectionMatrix();
+    }
   }
 
   removeShake(camera) {
-    if (this.shakeAmt < 0.002) return;
-    camera.position.sub(this.shakeOffset);
+    if (this.shook) {
+      camera.position.sub(this.shakeOffset);
+      camera.quaternion.copy(this.savedQuat);
+    }
+    if (this.punched) {
+      camera.fov = this.savedFov;
+      camera.updateProjectionMatrix();
+    }
+    this.shook = this.punched = false;
   }
 
   draw2d(dt) {
