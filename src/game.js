@@ -86,6 +86,8 @@ export class Game {
     this.timeScale = 1;
     this.hitStopT = 0;
     this.hitStopCool = 0;
+    this.slowBurstT = 0;
+    this.killCamArmed = false;
     this.acc = 0;
     this.physics.removeHooks.push((e) => this.joints.removeForEntity(e));
 
@@ -484,6 +486,15 @@ export class Game {
     this.hitStopCool = 0.3;
   }
 
+  /** Kill cam: a short burst of slow motion (real seconds), with a punch-in. */
+  slowBurst(sec) {
+    if (this.title?.active) return;
+    this.slowBurstT = Math.max(this.slowBurstT, sec);
+    this.fx.punch(8);
+    this.ui?.screenFlash?.('combo', 1);
+    this.ui?.flashWord?.('KILL CAM', false, true);
+  }
+
   toggleSlowmo() {
     this.timeScale = this.timeScale < 1 ? 1 : 0.3;
     this.ui?.update();
@@ -574,6 +585,11 @@ export class Game {
       scale *= 0.03;
     }
     this.hitStopCool = Math.max(0, this.hitStopCool - dt);
+    if (this.slowBurstT > 0) {
+      this.slowBurstT -= dt;
+      // Ease back to full speed over the last third.
+      scale *= this.slowBurstT > 0.45 ? 0.2 : 0.2 + 0.8 * (1 - Math.max(0, this.slowBurstT) / 0.45);
+    }
     this.acc += dt * scale;
     let n = 0;
     while (this.acc >= STEP && n < 4) {

@@ -341,6 +341,7 @@ export class UI {
     const show = force ?? this.wardrobe.classList.contains('hidden');
     this.wardrobeOpen = show;
     this.wardrobe.classList.toggle('hidden', !show);
+    this.root.classList.toggle('wardrobe-mode', show);
     this.wardrobeBtn.classList.toggle('on', show);
     this.dock.classList.toggle('dimmed', show);
     if (show) {
