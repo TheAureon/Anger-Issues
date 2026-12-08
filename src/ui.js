@@ -534,6 +534,24 @@ export class UI {
     this.hold.classList.toggle('hidden', !on);
   }
 
+  /**
+   * Short full-screen colour pulse from the edges: kind = snap | boom | combo | level.
+   * strength 0..1 sets its opacity. Reuses one element per kind.
+   */
+  screenFlash(kind, strength = 0.5) {
+    if (this.game.title?.active) return;
+    this.flashEls ??= {};
+    let f = this.flashEls[kind];
+    if (!f) {
+      f = this.flashEls[kind] = el('div', `screen-flash sf-${kind}`);
+      this.root.append(f);
+    }
+    f.style.setProperty('--sf', Math.max(0.1, Math.min(1, strength)).toFixed(2));
+    f.classList.remove('go');
+    void f.offsetWidth;
+    f.classList.add('go');
+  }
+
   /** Full-screen white flash (the mini nuke). */
   whiteout() {
     const w = el('div', 'whiteout');
@@ -541,8 +559,8 @@ export class UI {
     setTimeout(() => w.remove(), 1600);
   }
 
-  flashWord(text, info = false) {
-    if (!info && Math.random() > 0.5) return;
+  flashWord(text, info = false, force = false) {
+    if (!text || (!info && !force && Math.random() > 0.5)) return;
     const w = this.word;
     w.textContent = text;
     w.classList.toggle('info', info);

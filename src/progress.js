@@ -75,6 +75,10 @@ function rankFor(level) {
   return r;
 }
 
+const COMBO_WINDOW = 2500; // ms between hits to keep a combo alive
+// Combo tier colours: warm yellow up to hot magenta.
+const COMBO_COLORS = [0xffd27a, 0xffd27a, 0xffb347, 0xff7a3d, 0xff3d5a, 0xff3dd2];
+
 export class Progress {
   constructor(game) {
     this.game = game;
@@ -82,6 +86,8 @@ export class Progress {
     this.data = this.load();
     this.combo = 0;
     this.comboUntil = 0;
+    this.comboMult = 1;
+    this.comboXp = 0;
     this.severTimes = [];
     this.lastEvent = performance.now();
     this.dirty = false;
@@ -145,12 +151,16 @@ export class Progress {
     const now = performance.now();
     let mult = 1;
     if (combo) {
-      this.combo = now < this.comboUntil ? this.combo + 1 : 1;
-      this.comboUntil = now + 2500;
+      if (now >= this.comboUntil) this.bankCombo();
+      this.combo++;
+      this.comboUntil = now + COMBO_WINDOW;
       mult = 1 + Math.min(4, Math.floor(this.combo / 5));
+      if (mult > this.comboMult) this.comboTierUp(mult);
+      this.comboMult = mult;
       if (mult >= 5) this.unlock('combo_king');
     }
     const gained = Math.round(amount * mult);
+    if (combo) this.comboXp += gained;
     // Run score for the leaderboard: action points only (not first-time or badge bonuses).
     if (combo && this.run && !this.run.ended) this.run.score += gained;
     const before = this.levelInfo().level;
@@ -162,12 +172,42 @@ export class Progress {
     this.renderHud();
   }
 
-  levelUp(info) {
-    this.game.sfx.jingle?.('level');
-    const chest = this.game.mannequin.byName?.chest;
+  /** The multiplier just went up: sound, a ring and a shout. */
+  comboTierUp(mult) {
+    const game = this.game;
+    game.sfx.comboUp?.(mult);
+    game.ui?.screenFlash?.('combo', 0.3 + mult * 0.1);
+    const chest = game.mannequin.byName?.chest;
     if (chest?.alive) {
       const t = chest.body.translation();
-      this.game.fx.burst(new THREE.Vector3(t.x, t.y + 0.8, t.z), { count: 40, colors: [0xffd27a, 0xff7a3d, 0xffffff, 0x7dff9b], speed: 4, size: 0.03, life: 1.6, glow: true });
+      game.fx.ring(new THREE.Vector3(t.x, t.y, t.z), { size: 0.6 + mult * 0.15, dur: 0.35, color: COMBO_COLORS[mult], opacity: 0.6 });
+    }
+    game.ui?.flashWord?.(['', '', 'NICE!', 'BRUTAL!', 'SAVAGE!', 'UNHINGED!'][mult], false, true);
+  }
+
+  /** The combo ran out: if it was a good one, show what it was worth. */
+  bankCombo() {
+    if (this.combo >= 8 && this.comboXp > 0 && !this.game.title?.active) {
+      this.game.sfx.comboEnd?.(Math.min(3, this.combo / 10));
+      this.game.ui?.flashWord?.(`${this.combo} HIT COMBO · +${this.comboXp} XP`, true);
+    }
+    this.combo = 0;
+    this.comboXp = 0;
+    this.comboMult = 1;
+  }
+
+  levelUp(info) {
+    const game = this.game;
+    game.sfx.jingle?.('level');
+    game.hitstop?.(0.12);
+    game.fx.punch(6);
+    game.ui?.screenFlash?.('level', 1);
+    const chest = game.mannequin.byName?.chest;
+    if (chest?.alive) {
+      const t = chest.body.translation();
+      const p = new THREE.Vector3(t.x, t.y + 0.8, t.z);
+      game.fx.burst(p, { count: 70, colors: [0xffd27a, 0xff7a3d, 0xffffff, 0x7dff9b], speed: 5, size: 0.035, life: 1.8, glow: true });
+      game.fx.ring(p, { size: 2.4, dur: 0.6, color: 0xffd27a });
     }
     this.toast({ icon: '⭐', title: `Level ${info.level}`, text: info.rank, kind: 'level' });
   }
@@ -384,7 +424,7 @@ export class Progress {
     }
     if (now - this.lastEvent > 60000 && !game.activeTool) this.unlock('zen');
     if (this.combo && now > this.comboUntil) {
-      this.combo = 0;
+      this.bankCombo();
       this.renderCombo(1);
     }
     this.flushPopups();
@@ -436,22 +476,29 @@ export class Progress {
     const pct = Math.round((info.into / info.need) * 100);
     const got = Object.keys(this.data.badges).length;
     this.chip.innerHTML = `<span class="lvl">${info.level}</span><span class="lvl-text"><b>${info.rank}</b><span class="xpbar"><i style="width:${pct}%"></i></span></span><span class="lvl-badges">🏅${got}</span>`;
+    // Pulse the chip whenever XP lands (restarts the animation).
+    this.chip.classList.remove('gain');
+    void this.chip.offsetWidth;
+    this.chip.classList.add('gain');
   }
 
+  /** Hit counter with tier colour and a draining timer bar; shows from the 3rd chained hit. */
   renderCombo(mult) {
-    if (!this.comboEl) return;
-    if (mult < 2) {
-      this.comboEl.classList.remove('show');
+    const el = this.comboEl;
+    if (!el) return;
+    if (this.combo < 3) {
+      el.classList.remove('show');
       return;
     }
-    this.comboEl.textContent = `COMBO ×${mult}`;
-    this.comboEl.classList.remove('show', 'bump');
-    void this.comboEl.offsetWidth;
-    this.comboEl.classList.add('show', 'bump');
+    el.className = `combo show tier-${mult}`;
+    el.style.setProperty('--combo-color', '#' + COMBO_COLORS[mult].toString(16).padStart(6, '0'));
+    el.innerHTML = `<span class="c-hits">${this.combo}</span><span class="c-label">HITS</span>${mult >= 2 ? `<span class="c-mult">×${mult}</span>` : ''}<span class="c-timer"><i></i></span>`;
+    void el.offsetWidth;
+    el.classList.add('bump');
   }
 
   popup(xp, pos, label, mult) {
-    if (mult >= 2) this.renderCombo(mult);
+    this.renderCombo(mult);
     // Merge rapid-fire popups (katana, saw) into one.
     const key = label || 'xp';
     const p = this.pending.get(key) || { xp: 0, pos: null, label, at: performance.now() };
@@ -479,6 +526,9 @@ export class Progress {
       const r = game.renderer.domElement.getBoundingClientRect();
       const el = document.createElement('div');
       el.className = 'xp-pop' + (p.label ? ' big' : '');
+      // Bigger numbers pop bigger.
+      el.style.setProperty('--s', Math.min(2, 0.85 + Math.sqrt(p.xp) * 0.08).toFixed(2));
+      if (this.comboMult >= 2) el.style.color = '#' + COMBO_COLORS[this.comboMult].toString(16).padStart(6, '0');
       el.textContent = p.label ? `${p.label} +${p.xp}` : `+${p.xp}`;
       el.style.left = `${((v.x + 1) / 2) * r.width + (Math.random() - 0.5) * 30}px`;
       el.style.top = `${((1 - v.y) / 2) * r.height}px`;

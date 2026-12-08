@@ -113,6 +113,8 @@ export const SKINS = {
   },
 };
 
+// Bright white flash for a frame or two when a piece takes a real hit.
+const HIT_FLASH = mat(0xffffff, { roughness: 1, emissive: 0xffffff, emissiveIntensity: 0.9 });
 const ICE = mat(0xbfe8ff, { roughness: 0.08, metalness: 0.15, emissive: 0x3a7fae, emissiveIntensity: 0.35 });
 
 /* ------------------------------------------------------------------ */
@@ -671,6 +673,17 @@ export class Mannequin {
     }
   }
 
+  /** Brief white flash on a hit piece. Never overrides a longer tint (ice, char). */
+  hitFlash(e) {
+    if (!e?.alive || !e.mesh || e.frozen) return;
+    let tinted = false;
+    e.mesh.traverse((o) => {
+      if (o.userData.baseMat && o.material !== HIT_FLASH) tinted = true;
+    });
+    if (tinted) return;
+    this.tint(e, HIT_FLASH, 0.07);
+  }
+
   untint(e) {
     if (!e?.mesh) return;
     e.mesh.traverse((o) => {
@@ -773,7 +786,13 @@ export class Mannequin {
     }
     if (!quiet) {
       fx.burst(w, { count: 14, colors: this.skin.chips, speed: 3, size: 0.035, life: 1.4 });
-      sfx.crack();
+      const head = j.kind === 'body' && (j.a.partName === 'head' || j.b.partName === 'head');
+      // Snapping a joint is the core payoff: freeze-frame, punch in, shockwave, sub-bass thump.
+      fx.impact(w, head ? 1 : 0.6, { sparks: this.skin.chips[0] ?? 0xffe08a });
+      const combo = this.game.progress?.combo || 0;
+      sfx.crack(1 + Math.min(combo, 24) * 0.035);
+      sfx.impact(head ? 1 : 0.6);
+      this.game.ui?.screenFlash?.('snap', head ? 0.9 : 0.5);
       this.game.ui?.flashWord?.(['SNAP!', 'POP!', 'CRACK!', 'CLACK!'][(Math.random() * 4) | 0]);
     }
     this.game.stats.severed++;
@@ -811,6 +830,13 @@ export class Mannequin {
     const j = this.nearestJoint(e, point);
     if (!j) return false;
     j.damage += amount;
+    // Visible feedback for hits that don't break anything yet, throttled for saws and grinders.
+    const now = this.game.time;
+    if (amount >= 0.06 && !(now - (e.lastHitFx || 0) < 0.12)) {
+      e.lastHitFx = now;
+      this.hitFlash(e);
+      if (point) this.game.fx.impact(point, Math.min(0.5, amount * 1.2), { color: 0xfff1c4 });
+    }
     this.game.life?.onHurt(e, amount, point);
     this.game.gore?.onHurt(e, amount, point);
     this.game.music?.bump(amount * 0.15);
