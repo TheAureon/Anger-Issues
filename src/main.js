@@ -5,6 +5,7 @@ import { UI } from './ui.js';
 import { TitleScreen } from './title.js';
 import { Music } from './music.js';
 import { Progress } from './progress.js';
+import { Retention } from './retention.js';
 
 async function boot() {
   const app = document.getElementById('app');
@@ -15,6 +16,7 @@ async function boot() {
   const progress = new Progress(game);
   const ui = new UI(game);
   progress.mountUi(ui);
+  new Retention(game, ui);
   new TitleScreen(game, ui);
   game.start();
   // Handy for debugging from the console.

@@ -162,7 +162,10 @@ export class Progress {
     const gained = Math.round(amount * mult);
     if (combo) this.comboXp += gained;
     // Run score for the leaderboard: action points only (not first-time or badge bonuses).
-    if (combo && this.run && !this.run.ended) this.run.score += gained;
+    if (combo && this.run && !this.run.ended) {
+      this.run.score += gained;
+      this.game.retention?.onScore();
+    }
     const before = this.levelInfo().level;
     this.data.xp += gained;
     this.dirty = true;
@@ -175,6 +178,7 @@ export class Progress {
   /** The multiplier just went up: sound, a ring and a shout. */
   comboTierUp(mult) {
     const game = this.game;
+    game.retention?.onCombo(mult);
     game.sfx.comboUp?.(mult);
     game.ui?.screenFlash?.('combo', 0.3 + mult * 0.1);
     const chest = game.mannequin.byName?.chest;
@@ -194,6 +198,7 @@ export class Progress {
     this.combo = 0;
     this.comboXp = 0;
     this.comboMult = 1;
+    this.game.killCamArmed = false;
   }
 
   levelUp(info) {
@@ -217,6 +222,7 @@ export class Progress {
   /** A run is one mannequin: it starts when a fresh one is built. */
   startRun() {
     this.run = { score: 0, room: this.game.roomId, ended: false };
+    this.game.retention?.onRunStart();
   }
 
   /**
@@ -230,6 +236,7 @@ export class Progress {
     run.ended = true;
     run.reason = reason;
     if (run.room === LEADERBOARD_ROOM && run.score > 0) sendScoreToUsForge(run.score);
+    this.game.retention?.onRunEnd(run, reason);
   }
 
   /* ------------------------------ badges ------------------------------ */
@@ -389,6 +396,7 @@ export class Progress {
         if (d.toStatic && d.toPart) this.unlock('glued');
         break;
     }
+    this.game.retention?.onEvent(type, d);
     this.dirty = true;
   }
 
@@ -428,6 +436,7 @@ export class Progress {
       this.renderCombo(1);
     }
     this.flushPopups();
+    this.game.retention?.update();
     if (this.dirty && now > this.saveAt) {
       this.save();
       this.saveAt = now + 2000;
@@ -552,7 +561,7 @@ export class Progress {
     this.toasting = true;
     const el = document.createElement('div');
     el.className = `toast toast-${t.kind}`;
-    el.innerHTML = `<span class="t-icon">${t.icon}</span><span class="t-body"><small>${t.kind === 'level' ? 'Level up!' : 'Badge unlocked'}</small><b></b><span></span></span>`;
+    el.innerHTML = `<span class="t-icon">${t.icon}</span><span class="t-body"><small>${t.label || (t.kind === 'level' ? 'Level up!' : 'Badge unlocked')}</small><b></b><span></span></span>`;
     el.querySelector('b').textContent = t.title;
     el.querySelector('.t-body > span').textContent = t.text;
     this.toastsEl.append(el);
