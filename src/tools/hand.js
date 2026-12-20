@@ -231,6 +231,7 @@ export function handTools(game) {
       name: 'Grab',
       icon: '✋',
       hint: 'Drag pieces and fling them. Drop a loose piece on the body to stick it on. R / F (or the buttons) rotate a held piece. Scroll = push/pull.',
+      touchHint: 'Drag pieces and fling them. Drop a loose piece on the body to stick it on. While holding one, the side buttons rotate it and push it away or pull it closer.',
       down: (p, hit) => grab.start(p, hit),
       move: (p) => grab.move(p),
       up: () => grab.end(),

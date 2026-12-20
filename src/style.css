@@ -2613,3 +2613,139 @@ kbd {
     top: calc(150px + var(--safe-t));
   }
 }
+
+/* =====================================================================
+   Mobile pass: notches in landscape, held-piece buttons, short screens.
+   ===================================================================== */
+:root {
+  --safe-l: env(safe-area-inset-left, 0px);
+  --safe-r: env(safe-area-inset-right, 0px);
+}
+
+.topbar {
+  left: calc(12px + var(--safe-l));
+  right: calc(12px + var(--safe-r));
+}
+
+.bounties {
+  left: calc(12px + var(--safe-l));
+}
+
+.hold {
+  right: calc(14px + var(--safe-r));
+}
+
+.hold .hud-btn {
+  touch-action: none;
+  -webkit-touch-callout: none;
+}
+
+/* Phones in portrait: four held-piece buttons must clear the dock. */
+@media (max-width: 640px) {
+  .topbar {
+    left: calc(8px + var(--safe-l));
+    right: calc(8px + var(--safe-r));
+  }
+  .hold {
+    right: calc(8px + var(--safe-r));
+    top: calc(50% - 40px);
+    gap: 8px;
+  }
+  .hud-btn.big {
+    width: 54px;
+    height: 54px;
+  }
+  .hud-btn.big .ic {
+    font-size: 21px;
+  }
+}
+
+/* Phones in landscape (short screens): shrink the chrome so the mannequin keeps the stage. */
+@media (max-height: 500px) and (orientation: landscape) {
+  .topbar {
+    top: calc(6px + var(--safe-t));
+  }
+  .brand-mark {
+    display: none;
+  }
+  .hud-btn {
+    width: 38px;
+    height: 38px;
+  }
+  .hud-btn .ic {
+    font-size: 17px;
+  }
+  .hud-right {
+    gap: 6px;
+  }
+  .hud-slot .lvl-chip {
+    height: 38px;
+  }
+  .bounties {
+    top: calc(52px + var(--safe-t));
+    width: 220px;
+    font-size: 12px;
+  }
+  .dock {
+    width: min(600px, calc(100% - 24px - var(--safe-l) - var(--safe-r)));
+    bottom: calc(4px + var(--safe-b));
+    gap: 2px;
+    padding: 4px 6px 0;
+    border-radius: 16px;
+  }
+  .dock-caption {
+    display: none;
+  }
+  .dock-tools {
+    padding: 2px;
+    gap: 4px;
+  }
+  .tile {
+    width: 62px;
+    gap: 2px;
+    padding: 5px 2px 4px;
+    border-radius: 12px;
+  }
+  .tile.on {
+    transform: none;
+  }
+  .tile-ic {
+    width: 32px;
+    height: 32px;
+    font-size: 19px;
+    border-radius: 10px;
+  }
+  .tile small {
+    font-size: 10px;
+  }
+  .dock-cats {
+    padding: 2px 2px 4px;
+  }
+  .cat {
+    padding: 5px 9px;
+  }
+  .cat small {
+    display: none;
+  }
+  .cat .ic {
+    font-size: 17px;
+  }
+  /* Held-piece buttons: a 2 x 2 block under the top bar, clear of the dock. */
+  .hold {
+    top: calc(52px + var(--safe-t));
+    transform: none;
+    display: grid;
+    grid-template-columns: repeat(2, 48px);
+    gap: 6px;
+  }
+  .hud-btn.big {
+    width: 48px;
+    height: 48px;
+  }
+  .hud-btn.big .ic {
+    font-size: 18px;
+  }
+  .hud-btn.big small {
+    font-size: 8.5px;
+  }
+}

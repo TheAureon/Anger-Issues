@@ -17,6 +17,9 @@ function el(tag, cls, html) {
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
+/** Tool hints are written for the mouse; on touch screens a click is a tap. */
+const touchText = (s = '') => s.replace(/\bclick(s|ed|ing)?\b/gi, (w, end = '') => (w[0] === 'C' ? 'Tap' : 'tap') + (end === 'ed' ? 'ped' : end === 'ing' ? 'ping' : end));
+
 export class UI {
   constructor(game) {
     this.game = game;
@@ -222,8 +225,35 @@ export class UI {
       };
       this.hold.append(b);
     };
-    holdBtn('⟳', 'Roll · R', 'roll');
-    holdBtn('⇆', 'Turn · F', 'turn');
+    holdBtn('⟳', game.isTouch ? 'Roll' : 'Roll · R', 'roll');
+    holdBtn('⇆', game.isTouch ? 'Turn' : 'Turn · F', 'turn');
+    // Push / pull a held piece (the mouse wheel's job): repeats while the button is held down.
+    const depthBtn = (icon, label, dir) => {
+      const b = el('button', 'hud-btn big', `<span class="ic">${icon}</span><small>${label}</small>`);
+      let raf = 0;
+      const stop = () => {
+        cancelAnimationFrame(raf);
+        raf = 0;
+      };
+      b.onpointerdown = (e) => {
+        e.stopPropagation();
+        e.preventDefault();
+        stop();
+        let last = performance.now();
+        const step = (now) => {
+          // About 70% of the distance per second, frame-rate independent.
+          game.grabber.wheel(dir * Math.min(now - last, 50) * 0.7);
+          last = now;
+          raf = requestAnimationFrame(step);
+        };
+        raf = requestAnimationFrame(step);
+      };
+      b.onpointerup = b.onpointercancel = b.onpointerleave = stop;
+      b.oncontextmenu = (e) => e.preventDefault();
+      this.hold.append(b);
+    };
+    depthBtn('⤒', 'Push', 1);
+    depthBtn('⤓', 'Pull', -1);
     root.append(this.hold);
 
     /* ------------------------------ tool dock ------------------------------ */
@@ -251,6 +281,18 @@ export class UI {
 
     /* ------------------------------ help ------------------------------ */
     const k = (s) => s.split(' ').map((x) => `<kbd>${x}</kbd>`).join('');
+    const helpDesk = `
+          <div><span class="hi">🧰</span><b>Use a tool</b><p>Pick one from the dock at the bottom (or ${k('1')}–${k('9')}) and click or tap the mannequin.</p></div>
+          <div><span class="hi">✋</span><b>Grab &amp; fling</b><p>The Grab tool, or hold ${k('Shift')} with any tool.</p></div>
+          <div><span class="hi">🧩</span><b>Rebuild</b><p>Drag a loose piece onto the body. Let go when the green ring shows. ${k('R')} ${k('F')} rotate it first.</p></div>
+          <div><span class="hi">🎥</span><b>Camera</b><p>${k('W A S D')} move, ${k('Q')} ${k('E')} out / in. Drag empty space to orbit, scroll to zoom. Touch: two fingers.</p></div>
+          <div><span class="hi">⚡</span><b>Shortcuts</b><p>${k('X')} new mannequin · ${k('C')} clear · ${k('T')} slow-mo · ${k('Esc')} grab</p></div>`;
+    const helpTouch = `
+          <div><span class="hi">🧰</span><b>Use a tool</b><p>Pick one from the dock at the bottom and tap or drag on the mannequin.</p></div>
+          <div><span class="hi">✋</span><b>Grab &amp; fling</b><p>Pick ✋ Grab, drag a piece and let go mid-swipe to throw it.</p></div>
+          <div><span class="hi">🧩</span><b>Rebuild</b><p>Drag a loose piece onto the body and let go when the green ring shows. The side buttons rotate it and push or pull it.</p></div>
+          <div><span class="hi">🎥</span><b>Camera</b><p>One finger on empty space orbits. Pinch to zoom, drag two fingers to pan.</p></div>
+          <div><span class="hi">⚡</span><b>Top bar</b><p>↻ new mannequin · 🧹 clear · 🐢 slow-mo · 👕 wardrobe</p></div>`;
     this.help = el(
       'div',
       'help hidden',
@@ -260,11 +302,7 @@ export class UI {
           <p>It walks around on its own, and it's scared of you. Fair enough. Wreck it, then rebuild it any way you like. Nothing to unlock, no timer, no fail state.</p>
         </div>
         <div class="help-grid">
-          <div><span class="hi">🧰</span><b>Use a tool</b><p>Pick one from the dock at the bottom (or ${k('1')}–${k('9')}) and click or tap the mannequin.</p></div>
-          <div><span class="hi">✋</span><b>Grab &amp; fling</b><p>The Grab tool, or hold ${k('Shift')} with any tool.</p></div>
-          <div><span class="hi">🧩</span><b>Rebuild</b><p>Drag a loose piece onto the body. Let go when the green ring shows. ${k('R')} ${k('F')} rotate it first.</p></div>
-          <div><span class="hi">🎥</span><b>Camera</b><p>${k('W A S D')} move, ${k('Q')} ${k('E')} out / in. Drag empty space to orbit, scroll to zoom. Touch: two fingers.</p></div>
-          <div><span class="hi">⚡</span><b>Shortcuts</b><p>${k('X')} new mannequin · ${k('C')} clear · ${k('T')} slow-mo · ${k('Esc')} grab</p></div>
+${game.isTouch ? helpTouch : helpDesk}
           <div><span class="hi">⚙️</span><b>Settings</b><p>Name it, change room or look, gore, joints and audio.</p></div>
         </div>
         <button class="cta go">Let's go</button>
@@ -599,7 +637,8 @@ export class UI {
         b.onclick = () => game.setTool(t);
         this.toolRow.append(b);
       });
-    this.caption.innerHTML = `<b>${game.tool.icon} ${game.tool.name}</b><span>${game.tool.hint}</span>`;
+    const hint = game.isTouch ? game.tool.touchHint || touchText(game.tool.hint) : game.tool.hint;
+    this.caption.innerHTML = `<b>${game.tool.icon} ${game.tool.name}</b><span>${hint}</span>`;
     requestAnimationFrame(() => this.placeInk());
     if (!this.settings.classList.contains('hidden')) this.renderSettings();
   }
