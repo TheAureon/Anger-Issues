@@ -55,7 +55,7 @@ itself never does. Opened on its own, nothing is sent.
 | Use the current tool | Left click / drag | One finger |
 | Grab & fling (any tool) | Hold <kbd>Shift</kbd> and drag, or pick ✋ Grab | Pick ✋ Grab |
 | Rotate a held piece | <kbd>R</kbd> roll, <kbd>F</kbd> turn | ⟳ / ⇆ buttons |
-| Push / pull a held piece | Scroll | – |
+| Push / pull a held piece | Scroll, or the ⤒ / ⤓ buttons | ⤒ Push / ⤓ Pull buttons (hold) |
 | Orbit camera | Drag empty space, or right-drag | One finger on empty space |
 | Pick a tool | <kbd>1</kbd>–<kbd>9</kbd> within the current category | Tap a tile |
 | Move camera | <kbd>W</kbd> <kbd>A</kbd> <kbd>S</kbd> <kbd>D</kbd> up / left / down / right, <kbd>Q</kbd> / <kbd>E</kbd> out / in (<kbd>Shift</kbd> = faster) | – |
@@ -228,6 +228,9 @@ Adding a tool means adding an object to one of the `tools/*.js` arrays. `down(po
 ## Performance notes
 
 - Physics runs at a fixed 60 Hz with up to 4 substeps per frame.
+- Dynamic resolution: `Game.adaptQuality` checks the frame rate every 2 s and lowers the render
+  resolution when it drops under 45 fps (down to 0.75x on touch screens), stepping back up when
+  there's headroom again. Fill rate is what slows phones down, so this keeps the physics smooth.
 - Props are capped at 80 (oldest removed first) and expire after a while. Placed machines are capped at 8.
 - Particles use three pooled `InstancedMesh`es, so explosions don't allocate.
 - Pieces that leave the world are teleported back. Nothing is ever lost, so you can always rebuild.
@@ -239,4 +242,5 @@ Adding a tool means adding an object to one of the `tools/*.js` arrays. `down(po
 3. ~~First 10 tools across 3 categories~~ (27 tools across 7 categories)
 4. ~~First extra room and mannequin skins~~ (5 rooms, 5 skins)
 5. Remaining polish: more tools and rooms, touch-control tuning on real devices, and performance
-   profiling on low-end phones (the open question from the design doc).
+   profiling on low-end phones (the open question from the design doc). Phones now get touch-only
+   help and hints, push / pull buttons, a compact landscape layout and dynamic resolution.

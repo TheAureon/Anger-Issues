@@ -31,7 +31,12 @@ export class Game {
     this.stats = { severed: 0, attached: 0, booms: 0 };
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    // Render resolution: starts at the screen's (capped at 2x) and adapts to keep the frame rate up
+    // on slower phones (see adaptQuality).
+    this.maxPixelRatio = Math.min(window.devicePixelRatio || 1, 2);
+    this.pixelRatio = this.maxPixelRatio;
+    this.quality = { t: 0, frames: 0, slow: 0, cool: 3 };
+    renderer.setPixelRatio(this.pixelRatio);
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -511,7 +516,40 @@ export class Game {
     this.camera.aspect = w / h;
     this.camera.fov = w < h ? 70 : 55;
     this.camera.updateProjectionMatrix();
-    this.fx.resize(w, h, Math.min(window.devicePixelRatio, 2));
+    this.fx.resize(w, h, this.pixelRatio);
+  }
+
+  /**
+   * Dynamic resolution: every couple of seconds, look at the average frame time. If the game
+   * runs well under 60 fps, render fewer pixels (down to 0.75x on touch screens, 1x otherwise);
+   * if it has headroom again, step back up. Fill rate is the usual bottleneck on phones, so this
+   * is the cheapest way to keep the physics feeling smooth.
+   */
+  adaptQuality(dtReal) {
+    const q = this.quality;
+    if (dtReal <= 0 || dtReal > 0.25 || document.hidden) return; // tab switches, hitches
+    if (q.cool > 0) {
+      q.cool -= dtReal;
+      return;
+    }
+    q.t += dtReal;
+    q.frames++;
+    if (q.t < 2) return;
+    const fps = q.frames / q.t;
+    q.t = 0;
+    q.frames = 0;
+    const min = this.isTouch ? 0.75 : 1;
+    let next = this.pixelRatio;
+    if (fps < 45) next = Math.max(min, this.pixelRatio - (fps < 30 ? 0.5 : 0.25));
+    else if (fps > 58 && ++q.slow >= 3) next = Math.min(this.maxPixelRatio, this.pixelRatio + 0.25);
+    if (fps <= 58) q.slow = 0;
+    if (next !== this.pixelRatio) {
+      this.pixelRatio = next;
+      q.slow = 0;
+      q.cool = 1; // let the new resolution settle before measuring again
+      this.renderer.setPixelRatio(next);
+      this.resize();
+    }
   }
 
   handleEvents() {
@@ -578,6 +616,7 @@ export class Game {
   }
 
   frame(dtReal) {
+    this.adaptQuality(dtReal);
     const dt = Math.min(dtReal, 0.1);
     let scale = this.timeScale;
     if (this.hitStopT > 0) {

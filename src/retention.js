@@ -465,7 +465,7 @@ export class Retention {
         ${reason === 'teardown' ? `<span><b>${r.secs.toFixed(1)}s</b> teardown ${tag(news.fastest)}</span>` : ''}
       </div>
       ${tools ? `<div class="rc-tools">${tools}</div>` : ''}
-      ${reason === 'teardown' ? '<button class="pill rc-again">Again! (X)</button>' : ''}`;
+      ${reason === 'teardown' ? `<button class="pill rc-again">Again!${this.game.isTouch ? '' : ' (X)'}</button>` : ''}`;
     el.classList.remove('hidden', 'in');
     void el.offsetWidth;
     el.classList.add('in');
